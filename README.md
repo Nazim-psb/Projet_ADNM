@@ -6,6 +6,10 @@ SELEKO is a Streamlit web application designed to help restaurants build a desse
 
 The application analyzes dessert products from Open Food Facts and produces recommendations, comparisons and menu improvement suggestions.
 
+## Live demo
+
+[Open SELEKO online](https://projetadnm-zzdgqvz2zgwq5wtiyb2dtl.streamlit.app/)
+
 ## Features
 
 - Account creation and login.
