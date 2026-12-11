@@ -1,5 +1,7 @@
 # SELEKO — Sustainable Dessert Selection
 
+Collabs : Nazim Moussaoui / Alexandra Durr
+
 SELEKO is a Streamlit web application designed to help restaurants build a dessert menu with a lower environmental impact while considering nutritional quality.
 
 The application analyzes dessert products from Open Food Facts and produces recommendations, comparisons and menu improvement suggestions.
