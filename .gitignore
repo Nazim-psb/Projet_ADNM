@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Données locales d'authentification : ne jamais publier ce fichier.
+comptes_seleko.json

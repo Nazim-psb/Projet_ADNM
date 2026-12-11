@@ -5,6 +5,8 @@ import hmac
 import json
 from pathlib import Path
 import secrets
+import re
+import unicodedata
 
 import pandas as pd
 import plotly.express as px
@@ -26,17 +28,60 @@ TYPES = {
 }
 
 
+def nettoyer_texte(valeur):
+    """Nettoie un champ texte sans modifier le sens des informations."""
+    if pd.isna(valeur):
+        return ""
+    texte = unicodedata.normalize("NFKC", str(valeur))
+    caracteres = []
+    for caractere in texte:
+        code = ord(caractere)
+        categorie = unicodedata.category(caractere)
+        est_emoji = (0x1F000 <= code <= 0x1FAFF) or (0x2600 <= code <= 0x27BF)
+        est_controle_invisible = categorie in {"Cc", "Cf"} or code in {0xFE0E, 0xFE0F}
+        if not est_emoji and not est_controle_invisible:
+            caracteres.append(caractere)
+    return re.sub(r"\s+", " ", "".join(caracteres)).strip()
+
+
 @st.cache_data(show_spinner="Chargement des données…")
 def charger(chemin, mtime):
     df = pd.read_csv(chemin, dtype={"code": str}, low_memory=False)
-    for col in ["product_name", "brands", "categories_tags", "environmental_score_grade", "nutriscore_grade"]:
-        df[col] = df[col].fillna("").astype(str).str.strip()
+    colonnes_requises = {
+        "code", "product_name", "brands", "categories_tags", "environmental_score_grade",
+        "environmental_score_score", "nutriscore_grade", "nutriscore_score", "scans_n",
+        "energy-kcal_100g", "fat_100g", "sugars_100g", "proteins_100g", "fiber_100g",
+        "salt_100g", "nova_group"
+    }
+    colonnes_manquantes = colonnes_requises.difference(df.columns)
+    if colonnes_manquantes:
+        raise ValueError(f"Colonnes manquantes dans le fichier de données : {', '.join(sorted(colonnes_manquantes))}")
+    colonnes_texte = df.select_dtypes(include=["object", "string"]).columns
+    for col in colonnes_texte:
+        df[col] = df[col].map(nettoyer_texte)
+    df["code"] = df["code"].astype(str).str.strip()
+    df = df[(df["code"] != "") & (df["product_name"] != "")].copy()
     tags = df["categories_tags"].str.lower()
     df["type"] = pd.NA
     for nom, motif in TYPES.items():
         df.loc[df["type"].isna() & tags.str.contains(motif), "type"] = nom
-    for col in ["environmental_score_score", "nutriscore_score", "scans_n", "nova_group"]:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
+    colonnes_numeriques = [
+        "environmental_score_score", "nutriscore_score", "scans_n", "nova_group",
+        "energy_100g", "energy-kj_100g", "energy-kcal_100g", "fat_100g",
+        "saturated-fat_100g", "carbohydrates_100g", "sugars_100g", "fiber_100g",
+        "proteins_100g", "salt_100g", "sodium_100g", "added-sugars_100g",
+        "trans-fat_100g", "cholesterol_100g", "alcohol_100g", "caffeine_100g",
+        "calcium_100g", "iron_100g", "magnesium_100g", "potassium_100g",
+        "zinc_100g", "vitamin-a_100g", "vitamin-c_100g", "vitamin-d_100g",
+        "vitamin-b12_100g", "additives_n", "ingredients_n", "ingredients_from_palm_oil_n",
+        "scans_n", "unique_scans_n", "completeness"
+    ]
+    for col in colonnes_numeriques:
+        if col in df:
+            df[col] = pd.to_numeric(df[col].astype(str).str.replace(",", ".", regex=False), errors="coerce")
+    colonnes_non_negatives = [col for col in colonnes_numeriques if col != "nutriscore_score" and col in df]
+    for col in colonnes_non_negatives:
+        df.loc[df[col] < 0, col] = pd.NA
     df["nutriscore_grade"] = df["nutriscore_grade"].str.lower()
     df["environmental_score_grade"] = df["environmental_score_grade"].str.lower()
     # Imputation traçable : un score environnemental manquant est remplacé
@@ -102,7 +147,8 @@ COMPTES_FILE = Path(__file__).parent / "comptes_seleko.json"
 
 def charger_comptes():
     try:
-        return json.loads(COMPTES_FILE.read_text(encoding="utf-8"))
+        comptes = json.loads(COMPTES_FILE.read_text(encoding="utf-8"))
+        return comptes if isinstance(comptes, dict) else {}
     except (FileNotFoundError, json.JSONDecodeError):
         return {}
 
@@ -128,7 +174,7 @@ def verifier_mot_de_passe(mot_de_passe, empreinte_stockee):
 
 def afficher_connexion():
     """Affiche l'inscription ou la connexion avant l'accès à l'application."""
-    if st.session_state.get("authentifie", False):
+    if st.session_state.get("authentifie", False) or st.session_state.get("visiteur", False):
         return True
     comptes = charger_comptes()
     st.markdown('<div class="login-card">', unsafe_allow_html=True)
@@ -147,6 +193,8 @@ def afficher_connexion():
             cle = nouvel_identifiant.strip().lower()
             if len(cle) < 3:
                 st.error("L'identifiant doit contenir au moins 3 caractères.")
+            elif not nom_restaurant.strip():
+                st.error("Indiquez le nom de votre restaurant.")
             elif len(nouveau_mot_de_passe) < 8:
                 st.error("Le mot de passe doit contenir au moins 8 caractères.")
             elif nouveau_mot_de_passe != confirmation:
@@ -175,15 +223,32 @@ def afficher_connexion():
                 st.rerun()
             else:
                 st.error("Identifiant ou mot de passe incorrect.")
+    st.divider()
+    st.caption("Vous souhaitez découvrir SELEKO avant de créer un compte ?")
+    if st.button("Continuer en mode visiteur", width="stretch"):
+        st.session_state["visiteur"] = True
+        st.session_state["authentifie"] = False
+        st.session_state["utilisateur"] = "Visiteur"
+        st.session_state["restaurant"] = ""
+        st.rerun()
     st.markdown("</div>", unsafe_allow_html=True)
     return False
 
+
+if not CSV.exists():
+    st.error(f"Le fichier de données est introuvable : {CSV.name}")
+    st.stop()
 
 if not afficher_connexion():
     st.stop()
 
 
-df = charger(str(CSV), CSV.stat().st_mtime).copy()
+try:
+    df = charger(str(CSV), CSV.stat().st_mtime).copy()
+except (OSError, ValueError, pd.errors.ParserError) as erreur:
+    st.error("Impossible de charger les données de desserts.")
+    st.exception(erreur)
+    st.stop()
 PAGES = ["🏠 Accueil", "📍 Recherche", "⚖️ Comparateur", "✨ Améliorer ma carte", "👤 Mon profil"]
 st.session_state.setdefault("favoris", [])
 st.session_state.setdefault("compares", [])
@@ -209,6 +274,12 @@ def retirer_du_menu(code):
     st.session_state["menu_reel_widget"] = [c for c in st.session_state.get("menu_reel_widget", []) if c != code]
 
 
+def vider_menu():
+    """Vide la carte réelle et la multisélection associée."""
+    st.session_state["menu_reel"] = []
+    st.session_state["menu_reel_widget"] = []
+
+
 # Critères communs à tous les onglets
 with st.sidebar:
     st.image(str(Path(__file__).parent / "logo.png"), width=220)
@@ -220,9 +291,15 @@ with st.sidebar:
     st.caption(f"{len(df):,} produits candidats".replace(",", " "))
     st.caption(f"{int(df['environmental_score_imputed'].sum()):,} score(s) imputé(s) par grade".replace(",", " "))
     st.divider()
-    st.caption(f"Connecté : {st.session_state.get('utilisateur', 'restaurateur')}")
-    if st.button("Se déconnecter", width="stretch"):
+    if st.session_state.get("visiteur", False):
+        st.caption("Mode visiteur · session temporaire")
+        libelle_session = "Créer un compte / se connecter"
+    else:
+        st.caption(f"Connecté : {st.session_state.get('utilisateur', 'restaurateur')}")
+        libelle_session = "Se déconnecter"
+    if st.button(libelle_session, width="stretch"):
         st.session_state["authentifie"] = False
+        st.session_state["visiteur"] = False
         st.session_state.pop("utilisateur", None)
         st.rerun()
 
@@ -260,7 +337,7 @@ if page == PAGES[0]:
     nom = st.session_state["restaurant"]
     st.subheader(f"La carte proposée pour {nom}" if nom else "La carte proposée")
     b1, b2 = st.columns(2)
-    b1.button("Comparer deux produits", type="primary", on_click=aller, args=(PAGES[2],), width="stretch")
+    b1.button("Comparer plusieurs produits", type="primary", on_click=aller, args=(PAGES[2],), width="stretch")
     b2.button("Rechercher un produit", on_click=aller, args=(PAGES[1],), width="stretch")
     with st.container(border=True):
         st.markdown("### 🧾 Ma carte actuelle")
@@ -280,7 +357,9 @@ if page == PAGES[0]:
                                         key="menu_reel_widget", **multiselect_kwargs)
         st.session_state["menu_reel"] = selection_menu
         if selection_menu:
-            st.markdown("**Mon Menu**")
+            titre_menu, action_menu = st.columns([4, 1])
+            titre_menu.markdown("**Ma Carte**")
+            action_menu.button("Vider", key="vider_menu", on_click=vider_menu, width="stretch")
             produits_par_type = {}
             for code in selection_menu:
                 type_produit = str(df.loc[code, "type"]) if pd.notna(df.loc[code, "type"]) else "Autres desserts"
@@ -323,7 +402,7 @@ if page == PAGES[0]:
             lignes.append(f"- {p['product_name']} : score environnemental {p['environmental_score_grade'].upper()}, "
                           f"{abs(ecart):.0f} points {sens} de la moyenne de sa catégorie ({p['type']}). "
                           f"Nutri-Score {p['nutriscore_grade'].upper()}.")
-        with st.expander("📄 Argumentaire client"):
+        with st.expander("📄 Récapitulatif"):
             texte = "\n".join(lignes)
             st.markdown(texte)
             st.download_button("Télécharger", texte, "argumentaire.txt")
@@ -481,7 +560,5 @@ else:
             st.write("Aucun produit pour le moment.")
     with st.expander("Vérification des données (équipe projet)"):
         st.write(df["type"].value_counts())
-        echantillon = df.sample(min(20, len(df)), random_state=42)[["code", "product_name", "type"]]
-        st.download_button("20 produits à vérifier à la main", echantillon.to_csv(index=False), "verification.csv")
 
 st.caption("Contains data from Open Food Facts, available under the Open Database License")
