@@ -8,7 +8,7 @@ The application analyzes dessert products from Open Food Facts and produces reco
 
 ## Live demo
 
-[Open SELEKO online](https://projetadnm-zzdgqvz2zgwq5wtiyb2dtl.streamlit.app/)
+[Open SELEKO online](https://projetadnm.streamlit.app/)
 
 ## Features
 
